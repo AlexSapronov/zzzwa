@@ -1,0 +1,10 @@
+{
+  "auto": true,
+  "buttons": {"LEFT":"def", "UP":"ruin", "RIGHT":"upper", "DOWN":"reset"},
+  "seconds": {"def":3.5, "ruin":30, "upper":21},
+  "field_estimate": {"Y":2.0, "RT":3.0},
+  "capture_fraction": 0.40,
+  "interval_ms": 100,
+  "left": 24,
+  "threshold": 0.81
+}
