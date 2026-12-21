@@ -33,7 +33,11 @@ class Icon:
         # Horizontal position changes when other buffs expire.
         pad = max(6, h // 2)
         top = max(0, y - pad)
-        band = frame[top:y+h+pad]
+        left, right = 0, frame.shape[1]
+        if "fixed_x" in self.spec:
+            left = max(0, self.spec["fixed_x"]-4)
+            right = self.spec["fixed_x"]+w+4
+        band = frame[top:y+h+pad, left:right]
         scores = cv2.matchTemplate(band, self.patch, cv2.TM_CCOEFF_NORMED)
         _, score, _, (x, dy) = cv2.minMaxLoc(scores)
         # Reject the same silhouette in a different colour.
@@ -41,6 +45,6 @@ class Icon:
         error = float(cv2.absdiff(hit, self.patch).mean())
         present = score >= self.spec["threshold"] and error <= 52
         self.count = self.count + 1 if present != self.active else 0
-        if self.count >= 2:
+        if self.count >= (1 if self.spec.get("fast_off") and not present else 2):
             self.active, self.count = present, 0
-        return self.active, score, (x, top + dy)
+        return self.active, score, (x + left, top + dy)

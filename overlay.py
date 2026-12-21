@@ -12,6 +12,7 @@ import mss
 import numpy as np
 from PIL import Image, ImageTk
 
+from coach import TEAM, FLAGS, BARS, collect, is_bar, bar_spec, advise, phase
 from tracker import AGENTS, LABELS, Tracker
 from vision import Icon, create
 
@@ -40,14 +41,14 @@ class HUD:
         self.root, self.capture = root, capture
         self.model = Tracker(CFG)
         self.specs = json.loads(DB.read_text(encoding="utf8")) if DB.exists() else {}
-        self.icons = {k: Icon(v) for k, v in self.specs.items()}
+        self.icons = {k: Icon(v) for k, v in self.specs.items() if v.get("kind") != "bar"}
         self.area = dict(left=0, top=0, width=root.winfo_screenwidth(),
                          height=int(root.winfo_screenheight()*CFG["capture_fraction"]))
         root.overrideredirect(True)
         root.attributes("-topmost", True)
         root.attributes("-alpha", .94)
         root.geometry(f'+{CFG["left"]}+{self.area["height"]+8}')
-        self.canvas = tk.Canvas(root, bg=BG, width=370, height=200, highlightthickness=0)
+        self.canvas = tk.Canvas(root, bg=BG, width=440, height=200, highlightthickness=0)
         self.canvas.pack()
         root.update_idletasks()
         user = c.windll.user32
@@ -58,6 +59,7 @@ class HUD:
         self.prev_keys = set()
         self.editing = False
         self.next_frame = 0
+        self.flags, self.values, self.confirmed = set(), {}, False
         self.status = {}
         self.error = ""
         self.tick()
@@ -96,16 +98,25 @@ class HUD:
                 x, y = start
                 rect = min(x,e.x), min(y,e.y), abs(e.x-x), abs(e.y-y)
                 start.clear()
-                try:
-                    spec = create(frame, rect, "", CFG["threshold"])
-                except ValueError as exc:
-                    messagebox.showwarning("ZZZWA", str(exc), parent=win)
-                    return
-                key = simpledialog.askstring("ZZZWA", "1 — Николь DEF    2 — Ruinveil    3 — верхняя"
-                    "\nИли введите имя отдельного эффекта", parent=win)
+                key = simpledialog.askstring("ZZZWA · образец",
+                    "1 Николь DEF    2 Ruinveil    3 Верхняя\n"
+                    "Цель: normal / stun / sobek · шкалы: hp / daze / left\n"
+                    "Агент p, r, n: p.e / p.r / p.db / p.active / p.ex / p.ult\n"
+                    "Или введите имя другого эффекта", parent=win)
                 if key and key.strip():
                     key = {"1":"def","2":"ruin","3":"upper"}.get(key.strip(), key.strip())
-                    spec["name"] = LABELS.get(key, key)
+                    try:
+                        if is_bar(key):
+                            spec = bar_spec(frame, rect, key)
+                        else:
+                            spec = create(frame, rect, LABELS.get(key,key), CFG["threshold"])
+                            if key in FLAGS:
+                                spec["fast_off"] = True
+                            if key.endswith(".active") or key.endswith((".ex",".ult")) or "=" in key:
+                                spec["fixed_x"] = rect[0]
+                    except ValueError as exc:
+                        messagebox.showwarning("ZZZWA", str(exc), parent=win)
+                        return
                     self.save(key, spec)
                 win.destroy()
 
@@ -122,7 +133,8 @@ class HUD:
     def save(self, key, spec):
         if spec:
             self.specs[key] = spec
-            self.icons[key] = Icon(spec)
+            if spec.get("kind") != "bar":
+                self.icons[key] = Icon(spec)
         else:
             self.specs.pop(key, None)
             self.icons.pop(key, None)
@@ -134,16 +146,32 @@ class HUD:
     def draw(self, now, connected):
         cv = self.canvas
         cv.delete("all")
-        rows = list(dict.fromkeys([*LABELS, *self.icons]))
-        cv.configure(height=75+len(rows)*40)
+        rows = list(dict.fromkeys([*LABELS, *(k for k in self.icons
+                    if k not in FLAGS and k.partition("=")[0] not in BARS)]))
+        cv.configure(height=211+len(rows)*40)
 
         def label(x, y, text, col=LIGHT, size=10):
             cv.create_text(x,y,anchor="w",fill=col,text=text,font=("Segoe UI",size,"bold"))
 
         label(12,17,"ZZZWA    /    " + ("Xbox" if connected else "нет Xbox"), MINT)
-        label(220,17,"≈ " + AGENTS[self.model.agent], GOLD)
+        label(250,17,("✓ " if self.confirmed else "≈ ") + AGENTS[self.model.agent],
+              MINT if self.confirmed else GOLD)
+        def fmt(key):
+            return str(self.values[key])+"%" if key in self.values else "—"
+        target = {"normal":"Босс","sobek":"Собек","stun":"Стан","?":"Цель ?"}[phase(self.flags)]
+        label(12,43,f"{target}    HP {fmt('hp')}    Оглуш. {fmt('daze')}    Ост. {fmt('left')}")
+        for idx,a in enumerate(TEAM):
+            line = 68 + idx*21
+            label(12,line,AGENTS[idx],MINT if idx==self.model.agent else LIGHT)
+            label(105,line,"Эн. "+fmt(a+".e"))
+            label(190,line,"Рес. "+fmt(a+".r"))
+            label(280,line,"дБ "+fmt(a+".db"))
+            label(360,line,("Y " if a+".ex" in self.flags else "") +
+                  ("RT" if a+".ult" in self.flags else ""),MINT)
+        hint = advise(self.model,self.flags,self.values,now,CFG.get("coach",{}))
+        label(12,145,hint,MINT,12)
         for i, key in enumerate(rows):
-            y = 52 + i*40
+            y = 183 + i*40
             label(12,y,LABELS.get(key,key)[:19])
             remaining = self.model.remaining(key, now)
             if remaining:
@@ -156,7 +184,7 @@ class HUD:
                       MINT if active else "#a5b2c7",9)
             else:
                 label(248,y,"нет кадра" if key in self.icons else "без образца","#a5b2c7",9)
-        label(12,55+40*len(rows),self.error or "F8 образец   F9 сброс   F10 выход   F11 убрать",GOLD if self.error else LIGHT,9)
+        label(12,192+40*len(rows),self.error or "F8 образец   F9 сброс   F10 выход   F11 убрать",GOLD if self.error else LIGHT,9)
 
     def tick(self):
         now = time.monotonic()
@@ -169,8 +197,8 @@ class HUD:
             try:
                 if 8 in pressed:
                     self.calibrate()
-                elif self.icons:
-                    names = list(self.icons)
+                elif self.specs:
+                    names = list(self.specs)
                     prompt = "\n".join(f"{i+1}. {LABELS.get(k,k)}" for i,k in enumerate(names))
                     index = simpledialog.askinteger("Удалить образец",prompt,parent=self.root,
                                                      minvalue=1,maxvalue=len(names))
@@ -191,11 +219,14 @@ class HUD:
         if now >= self.next_frame:
             self.next_frame = now + CFG["interval_ms"]/1000
             self.status, self.error = {}, ""
-            if self.icons:
+            self.flags, self.values, self.confirmed = set(), {}, False
+            if self.specs:
                 try:
                     frame = self.grab()
                     for key, icon in self.icons.items():
                         self.status[key] = icon.scan(frame)
+                    self.flags, self.values, self.confirmed = collect(
+                        frame, self.specs, self.status, self.model)
                 except Exception as exc:
                     self.error = "F11 · " + str(exc)[:40]
             self.draw(now,buttons is not None)
